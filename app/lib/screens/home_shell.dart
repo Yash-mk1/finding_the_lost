@@ -38,7 +38,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refreshUnread();
-    _unreadTimer = Timer.periodic(const Duration(seconds: 30), (_) => _refreshUnread());
+    _unreadTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      // Don't use data and battery asking the server while the app is in the background.
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state == null || state == AppLifecycleState.resumed) _refreshUnread();
+    });
   }
 
   @override

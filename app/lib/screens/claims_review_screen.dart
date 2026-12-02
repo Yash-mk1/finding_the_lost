@@ -188,7 +188,7 @@ class _ClaimsReviewScreenState extends State<ClaimsReviewScreen> {
         padding: const EdgeInsets.all(14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            CircleAvatar(child: Text(claim.claimant.displayName.characters.first.toUpperCase())),
+            CircleAvatar(child: Text(claim.claimant.displayName.isEmpty ? '?' : claim.claimant.displayName.characters.first.toUpperCase())),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

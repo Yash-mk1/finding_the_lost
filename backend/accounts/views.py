@@ -1,13 +1,14 @@
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, password_validation
 from django.contrib.auth.signals import user_logged_in
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from rest_framework import permissions, serializers, status
 from rest_framework.authtoken.models import Token
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from web import locks
 from web.security import honeypot_response
 
 from .models import EmailVerification
@@ -102,15 +103,22 @@ class RegisterView(APIView):
         if (blocked := honeypot_response(request)) is not None:
             return blocked
         data = request.data if hasattr(request.data, "get") else {}
-        free_stale_signups(str(data.get("username") or ""), str(data.get("email") or ""))
-        serializer = RegisterSerializer(data=data)
-        serializer.is_valid(raise_exception=True)
+        try:
+            with transaction.atomic():
+                # One sign-up at a time, so two people (or a double tap) can't
+                # both pass the "username/email already taken" check.
+                locks.lock(locks.SIGN_UP)
+                free_stale_signups(str(data.get("username") or ""), str(data.get("email") or ""))
+                serializer = RegisterSerializer(data=data)
+                serializer.is_valid(raise_exception=True)
+                user = serializer.save()
+                if _verification_on():
+                    EmailVerification.objects.create(user=user)
+        except IntegrityError:
+            return Response({"username": ["That username is taken."]}, status=status.HTTP_400_BAD_REQUEST)
         if not _verification_on():
-            return _token_response(serializer.save(), status.HTTP_201_CREATED)
+            return _token_response(user, status.HTTP_201_CREATED)
 
-        with transaction.atomic():
-            user = serializer.save()
-            EmailVerification.objects.create(user=user)
         hint = mask_email(user.email)
         try:
             send_code(user, force=True)

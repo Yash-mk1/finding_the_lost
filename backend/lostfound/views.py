@@ -325,6 +325,9 @@ class PostViewSet(viewsets.ModelViewSet):
         """Toggle an upvote. Upvotes push a post up the feed so more people see it."""
         post = self._post(pk)
         with transaction.atomic():
+            # Lock the post so votes arriving together are counted one after
+            # another; otherwise two of them can save the same stale count.
+            post = Post.objects.select_for_update().get(pk=post.pk)
             # get_or_create so a double tap can't raise a duplicate-vote error.
             vote, created = Vote.objects.get_or_create(post=post, user=request.user)
             if created:

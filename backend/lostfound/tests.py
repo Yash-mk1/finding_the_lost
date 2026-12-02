@@ -750,7 +750,9 @@ def offset(lat, lng, north_m=0.0, east_m=0.0):
     return lat + north_m / 111_320, lng + east_m / (111_320 * math.cos(math.radians(lat)))
 
 
-class MatchingTests(ApiTestCase):
+class MatchingHelpers(ApiTestCase):
+    """Shared set-up for the matching tests (no tests of its own)."""
+
     def create_lost(self, who=None, title="Black leather wallet", lat=BANGALORE[0], lng=BANGALORE[1], **extra):
         self.as_user(who or self.owner)
         data = {"post_type": "lost", "title": title, "category": "wallet",
@@ -771,6 +773,8 @@ class MatchingTests(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         return response.data["results"]
 
+
+class MatchingTests(MatchingHelpers):
     def test_found_near_a_lost_item_notifies_both_people(self):
         lost = self.create_lost()
         found = self.found_wallet()
@@ -946,3 +950,107 @@ class ImageSearchTests(ApiTestCase):
         PostImage.objects.update(fingerprint=None)
         call_command("backfill_matches", stdout=io.StringIO())
         self.assertFalse(PostImage.objects.filter(fingerprint__isnull=True).exists())
+
+
+class MatchingEdgeCaseTests(MatchingHelpers):
+    """Edge cases found in the second review."""
+
+    def test_expired_posts_are_not_suggested(self):
+        found = self.found_wallet()
+        Post.objects.filter(pk=found["id"]).update(expires_at=timezone.now() - timezone.timedelta(days=1))
+        self.create_lost()
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_hidden_lost_post_gets_no_matches(self):
+        lost = self.create_lost()
+        Post.objects.filter(pk=lost["id"]).update(status=Post.Status.HIDDEN)
+        self.found_wallet()
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_your_own_posts_never_match_each_other(self):
+        self.create_lost(who=self.finder)
+        self.found_wallet()  # also by self.finder
+        self.assertEqual(self.notifications(self.finder), [])
+
+    def test_deleting_a_post_removes_its_notifications(self):
+        self.create_lost()
+        found = self.found_wallet()
+        self.as_user(self.finder)
+        self.assertEqual(self.client.delete(f"/api/posts/{found['id']}/").status_code, 204)
+        self.assertEqual(self.notifications(self.owner), [])
+        self.assertEqual(self.client.get("/api/me/unread/").data["notifications"], 0)
+
+    def test_a_title_with_line_breaks_still_emails(self):
+        from .matching import send_match_emails
+        from .models import Notification
+
+        self.create_lost()
+        with self.captureOnCommitCallbacks(execute=False):
+            self.found_wallet(title="Black wallet\nwith college ID")
+        mail.outbox.clear()
+        send_match_emails(list(Notification.objects.values_list("pk", flat=True)))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertNotIn("\n", mail.outbox[0].subject)
+
+    def test_matching_a_post_twice_adds_nothing(self):
+        from .matching import notify_matches
+
+        lost = self.create_lost()
+        self.found_wallet()
+        self.assertEqual(notify_matches(Post.objects.get(pk=lost["id"])), 0)
+
+    def test_matches_list_uses_few_queries(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        lost = self.create_lost()
+        for north in (100, 200, 300, 400, 500):
+            self.found_wallet(north_m=north)
+        self.as_user(self.owner)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(f"/api/posts/{lost['id']}/matches/")
+        self.assertEqual(len(response.data["results"]), 5)
+        self.assertLess(len(queries), 20)
+
+    def test_tiny_photos_can_be_fingerprinted(self):
+        from .images import fingerprint, similarity
+
+        for size in ((1, 1), (2, 3), (5000, 4)):
+            print_ = fingerprint(Image.new("RGB", size, "red"))
+            self.assertEqual(len(print_["hist"]), 16)
+            self.assertGreater(similarity(print_, print_), 0.9)
+
+
+class RaceConditionTests(ApiTestCase):
+    """The checks found by firing simultaneous requests at the server."""
+
+    def test_duplicate_username_at_the_database_is_a_clear_error(self):
+        # Simulates the second of two simultaneous sign-ups reaching the database.
+        from unittest import mock
+
+        from django.db import IntegrityError
+
+        self.anonymous()
+        with mock.patch("accounts.views.RegisterSerializer.save", side_effect=IntegrityError("duplicate")):
+            response = self.client.post("/api/auth/register/", {
+                "username": "newperson", "email": "newperson@example.com", "password": "a-strong-pass-42"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("username", response.data)
+
+    def test_sign_up_takes_the_lock(self):
+        from unittest import mock
+
+        self.anonymous()
+        with mock.patch("web.locks.lock") as lock:
+            self.client.post("/api/auth/register/", {
+                "username": "lockcheck", "email": "lockcheck@example.com", "password": "a-strong-pass-42"})
+        lock.assert_called()
+
+    def test_vote_locks_the_post_and_score_matches_votes(self):
+        post = self.create_found()
+        for who in (self.owner, self.stranger):
+            self.as_user(who)
+            self.client.post(f"/api/posts/{post['id']}/vote/")
+        self.as_user(self.owner)
+        self.client.post(f"/api/posts/{post['id']}/vote/")  # take it back
+        self.assertEqual(Post.objects.get(pk=post["id"]).score, 1)

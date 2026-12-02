@@ -27,8 +27,10 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.gis.measure import D
 from django.core.mail import send_mail
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.utils import timezone
+
+from web import locks
 
 from .images import similarity
 from .models import Category, Notification, Post
@@ -81,11 +83,16 @@ def tokens(*texts):
 
 
 def _post_words(post):
-    return tokens(post.title, post.description, post.landmark)
+    # Worked out once per post object: one post is compared with many others.
+    if not hasattr(post, "_match_words"):
+        post._match_words = tokens(post.title, post.description, post.landmark)
+    return post._match_words
 
 
 def _fingerprints(post):
-    return [image.fingerprint for image in post.images.all() if image.fingerprint]
+    if not hasattr(post, "_match_prints"):
+        post._match_prints = [image.fingerprint for image in post.images.all() if image.fingerprint]
+    return post._match_prints
 
 
 def _metres(a, b):
@@ -201,19 +208,28 @@ def notify_matches(post):
     Find matches for a new (or edited) post and tell both people. Each pair is
     only ever notified once. Returns the number of new notifications.
     """
-    created = []
+    # Matching runs one post at a time, until this post is saved. Without it,
+    # a lost and a found post sent at the same moment can't see each other
+    # (neither is saved yet) and the match is never made.
+    locks.lock(locks.MATCHING)
+    wanted = []
     for other, result in matches_for(post, limit=20):
         lost, found = (post, other) if post.post_type == Post.Type.LOST else (other, post)
         for recipient_id, shown, about in ((lost.author_id, found, lost), (found.author_id, lost, found)):
-            try:
-                with transaction.atomic():
-                    note = Notification.objects.create(
-                        recipient_id=recipient_id, post=shown, about_post=about, score=result["score"],
-                        distance_m=result["distance_m"], reasons=result["reasons"],
-                    )
-                created.append(note)
-            except IntegrityError:
-                pass  # already told about this pair
+            wanted.append(Notification(
+                recipient_id=recipient_id, post=shown, about_post=about, score=result["score"],
+                distance_m=result["distance_m"], reasons=result["reasons"],
+            ))
+    if not wanted:
+        return 0
+    # Skip pairs already notified (one query), then add the rest in one go.
+    # The lock above means nobody else is adding these pairs meanwhile.
+    existing = set(
+        Notification.objects.filter(post__in={n.post for n in wanted}, about_post__in={n.about_post for n in wanted})
+        .values_list("recipient_id", "post_id", "about_post_id")
+    )
+    created = [n for n in wanted if (n.recipient_id, n.post.pk, n.about_post.pk) not in existing]
+    Notification.objects.bulk_create(created)
     emails = [n for n in created if n.about_post.post_type == Post.Type.LOST]
     if emails and settings.FTL["MATCH_EMAILS"]:
         ids = [n.pk for n in emails]
@@ -248,6 +264,12 @@ def _email_in_background(notification_ids):
     threading.Thread(target=run, daemon=True).start()
 
 
+def _one_line(text, limit=80):
+    """Email subjects can't contain line breaks; keep them short too."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
 def send_match_emails(notification_ids):
     """Email the owners of lost items about their new matches (best effort)."""
     if notification_ids:
@@ -267,7 +289,7 @@ def send_match_emails(notification_ids):
             distance = f"about {note.distance_m} m from" if note.distance_m else "right at"
             try:
                 send_mail(
-                    subject=f"Findit: \"{note.post.title}\" looks like your lost item",
+                    subject=f"Findit: \"{_one_line(note.post.title)}\" looks like your lost item",
                     message=(
                         f"Hi {user.first_name or user.username},\n\n"
                         f"Someone posted a found item that looks like what you lost:\n\n"
