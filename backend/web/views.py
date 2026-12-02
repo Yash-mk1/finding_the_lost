@@ -3,7 +3,7 @@ from django.shortcuts import render
 from django.views.decorators.http import require_GET
 
 # Bump when app.js / app.css change, so browsers fetch the new files.
-ASSET_VERSION = "2"
+ASSET_VERSION = "3"
 
 
 def _photo_host():

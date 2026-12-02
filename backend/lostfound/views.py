@@ -17,14 +17,16 @@ from rest_framework.response import Response
 
 from web.security import honeypot_response
 
-from .images import ImageError, clean_image
-from .models import HANDOVER_GUIDANCE, Category, Claim, Handover, Post, PostImage, Report, Vote
+from .images import ImageError, clean_image, similarity
+from .matching import matches_for, safe_notify_matches
+from .models import HANDOVER_GUIDANCE, Category, Claim, Handover, Notification, Post, PostImage, Report, Vote
 from .serializers import (
     ClaimCreateSerializer,
     ClaimDecisionSerializer,
     ClaimSerializer,
     CommentSerializer,
     MyPostSerializer,
+    NotificationSerializer,
     PostCreateSerializer,
     PostDetailSerializer,
     PostListSerializer,
@@ -91,6 +93,8 @@ class PostViewSet(viewsets.ModelViewSet):
             self.throttle_scope = "claim"
         elif self.action in ("comments", "report") and self.request.method == "POST":
             self.throttle_scope = "comment"
+        elif self.action == "image_search":
+            self.throttle_scope = "image_search"
         return super().get_throttles()
 
     def get_serializer_class(self):
@@ -187,9 +191,15 @@ class PostViewSet(viewsets.ModelViewSet):
             except ImageError as exc:
                 transaction.set_rollback(True)
                 return Response({"images": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
-            image = PostImage(post=post, width=width, height=height, position=index)
+            image = PostImage(
+                post=post, width=width, height=height, position=index,
+                fingerprint=getattr(content, "fingerprint", None),
+            )
             image.image.save(content.name, content, save=True)
 
+        # Tell the owner of a matching lost item (or this owner, about a
+        # matching found item) straight away.
+        safe_notify_matches(post)
         post = self.base_queryset().get(pk=post.pk)
         data = PostDetailSerializer(post, context=self.get_serializer_context()).data
         return Response(data, status=status.HTTP_201_CREATED)
@@ -199,6 +209,7 @@ class PostViewSet(viewsets.ModelViewSet):
         serializer = PostUpdateSerializer(post, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        safe_notify_matches(post)  # new words may now match something
         post = self.base_queryset().get(pk=post.pk)
         return Response(PostDetailSerializer(post, context=self.get_serializer_context()).data)
 
@@ -229,6 +240,85 @@ class PostViewSet(viewsets.ModelViewSet):
                 ).filter(public_geom__intersects=area)
         serializer = PostListSerializer(queryset[:300], many=True, context=self.get_serializer_context())
         return Response(serializer.data)
+
+    @action(detail=True, methods=["get"], permission_classes=[permissions.IsAuthenticated])
+    def matches(self, request, pk=None):
+        """
+        GET /api/posts/{id}/matches/: the author's "Possible matches": open
+        posts of the other kind, pinned nearby, that look like this one.
+        """
+        post = self._post(pk)
+        if post.author_id != request.user.pk:
+            raise PermissionDenied("Only the person who posted this can see its matches.")
+        pairs = matches_for(post)
+        ids = [other.pk for other, _ in pairs]
+        by_id = {p.pk: p for p in annotate_for_user(Post.objects.filter(pk__in=ids), request.user)}
+        context = self.get_serializer_context()
+        results = []
+        for other, result in pairs:
+            if other.pk in by_id:
+                data = PostListSerializer(by_id[other.pk], context=context).data
+                results.append({**result, "post": data})
+        return Response({"results": results})
+
+    @action(detail=False, methods=["post"], url_path="image-search", permission_classes=[permissions.IsAuthenticated])
+    def image_search(self, request):
+        """
+        POST /api/posts/image-search/ (multipart: image, optional lat, lng,
+        radius_km, type): open posts whose photos look like this one, most
+        alike first. The search photo is not stored.
+        """
+        upload = request.FILES.get("image")
+        if upload is None:
+            raise ValidationError({"image": "Choose a photo to search with."})
+        try:
+            content, _, _ = clean_image(upload)
+        except ImageError as exc:
+            raise ValidationError({"image": str(exc)})
+        query = content.fingerprint
+
+        params = request.data if hasattr(request.data, "get") else {}
+        queryset = PostImage.objects.filter(
+            fingerprint__isnull=False,
+            post__status=Post.Status.OPEN,
+            post__expires_at__gt=timezone.now(),
+        ).exclude(post__author=request.user)
+        post_type = params.get("type")
+        if post_type in Post.Type.values:
+            queryset = queryset.filter(post__post_type=post_type)
+        origin = parse_point(params)
+        if origin is not None:
+            try:
+                radius_km = float(params.get("radius_km") or 10)
+            except (TypeError, ValueError):
+                raise ValidationError({"radius_km": "Must be a number."})
+            if not math.isfinite(radius_km):
+                raise ValidationError({"radius_km": "Must be a number."})
+            radius_km = min(max(radius_km, 0.1), 100)
+            queryset = queryset.filter(post__public_location__dwithin=(origin, D(km=radius_km)))
+        self._origin = origin
+
+        from .serializers import haversine_m
+
+        best, metres = {}, {}
+        rows = queryset.order_by("-post__created_at").values_list("post_id", "fingerprint", "post__public_location")
+        for post_id, fingerprint, point in rows[:2000]:
+            score = round(similarity(query, fingerprint), 2)
+            if score > best.get(post_id, 0):
+                best[post_id] = score
+            if origin is not None and point is not None:
+                metres[post_id] = haversine_m(origin, point)
+        # Most alike first; equally alike: nearest first.
+        ranked = sorted(
+            ((s, pid) for pid, s in best.items() if s >= 0.5), key=lambda sp: (-sp[0], metres.get(sp[1], 0))
+        )[:30]
+        posts = {p.pk: p for p in annotate_for_user(Post.objects.filter(pk__in=[pid for _, pid in ranked]), request.user)}
+        context = self.get_serializer_context()
+        results = [
+            {**PostListSerializer(posts[pid], context=context).data, "similarity": score}
+            for score, pid in ranked if pid in posts
+        ]
+        return Response({"results": results})
 
     @action(detail=True, methods=["post"], permission_classes=[permissions.IsAuthenticated])
     def vote(self, request, pk=None):
@@ -412,6 +502,46 @@ class MyPostsViewSet(viewsets.ReadOnlyModelViewSet):
         return annotate_for_user(Post.objects.filter(author=self.request.user), self.request.user).annotate(
             pending_claims=Count("claims", filter=Q(claims__status=Claim.Status.PENDING), distinct=True)
         ).order_by("-created_at")
+
+
+class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
+    """
+    GET  /api/me/notifications/           newest first
+    POST /api/me/notifications/read/      {"ids": [..]} or {} for all
+    """
+
+    serializer_class = NotificationSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        # Posts that were hidden by moderators, or deleted, drop out of the list.
+        return (
+            Notification.objects.filter(recipient=user)
+            .exclude(post__status=Post.Status.HIDDEN)
+            .select_related("post", "post__author", "about_post")
+            .prefetch_related("post__images")
+        )
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context["origin"] = None
+        return context
+
+    @action(detail=False, methods=["post"])
+    def read(self, request):
+        data = request.data if hasattr(request.data, "get") else {}
+        queryset = Notification.objects.filter(recipient=request.user, read_at__isnull=True)
+        ids = data.get("ids")
+        if ids:
+            if not isinstance(ids, list):
+                raise ValidationError({"ids": "Send a list of notification ids."})
+            try:
+                queryset = queryset.filter(pk__in=[int(i) for i in ids])
+            except (TypeError, ValueError):
+                raise ValidationError({"ids": "Send a list of notification ids."})
+        updated = queryset.update(read_at=timezone.now())
+        return Response({"marked": updated})
 
 
 class MyClaimsViewSet(viewsets.ReadOnlyModelViewSet):

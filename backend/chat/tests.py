@@ -96,3 +96,11 @@ class ChatTests(ApiTestCase):
         # A chat with no messages isn't listed.
         self.assertEqual(self.client.get("/api/conversations/").data["results"], [])
         self.assertEqual(Message.objects.count(), 0)
+
+    def test_a_body_that_is_not_an_object_is_a_clear_error_not_a_crash(self):
+        convo_id = self.start(self.owner, "Hello").data["id"]
+        for body in ("just text", [1, 2], 5, True):
+            res = self.client.post(f"/api/posts/{self.post['id']}/conversation/", body, format="json")
+            self.assertLess(res.status_code, 500, body)
+            res = self.client.post(f"/api/conversations/{convo_id}/messages/", body, format="json")
+            self.assertEqual(res.status_code, 400, body)

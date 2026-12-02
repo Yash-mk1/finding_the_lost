@@ -386,3 +386,85 @@ class ChatUpdate {
 
   ChatUpdate(this.messages, this.blocked, this.blockedByMe, this.safetyNote);
 }
+
+/// "This post looks like one of yours": a lost/found match the server found.
+class MatchNotification {
+  final int id;
+  final String title;
+
+  /// The other person's post.
+  final Post post;
+
+  /// Your own post it looks like.
+  final int aboutPostId;
+  final String aboutPostTitle;
+  final String aboutPostType;
+  final double score;
+  final int? distanceM;
+  final List<String> reasons;
+  bool read;
+  final DateTime? createdAt;
+
+  MatchNotification({
+    required this.id,
+    required this.title,
+    required this.post,
+    required this.aboutPostId,
+    required this.aboutPostTitle,
+    required this.aboutPostType,
+    required this.score,
+    required this.distanceM,
+    required this.reasons,
+    required this.read,
+    required this.createdAt,
+  });
+
+  factory MatchNotification.fromJson(Map<String, dynamic> json) => MatchNotification(
+        id: json['id'] as int,
+        title: (json['title'] as String?) ?? 'A post looks like yours',
+        post: Post.fromJson(json['post'] as Map<String, dynamic>),
+        aboutPostId: (json['about_post_id'] as int?) ?? 0,
+        aboutPostTitle: (json['about_post_title'] as String?) ?? '',
+        aboutPostType: (json['about_post_type'] as String?) ?? 'lost',
+        score: (json['score'] as num?)?.toDouble() ?? 0,
+        distanceM: (json['distance_m'] as num?)?.toInt(),
+        reasons: ((json['reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        read: (json['read'] as bool?) ?? false,
+        createdAt: _date(json['created_at']),
+      );
+}
+
+/// One entry in a post's "Possible matches" list.
+class PostMatch {
+  final Post post;
+  final double score;
+  final int? distanceM;
+  final List<String> reasons;
+
+  PostMatch({required this.post, required this.score, required this.distanceM, required this.reasons});
+
+  factory PostMatch.fromJson(Map<String, dynamic> json) => PostMatch(
+        post: Post.fromJson(json['post'] as Map<String, dynamic>),
+        score: (json['score'] as num?)?.toDouble() ?? 0,
+        distanceM: (json['distance_m'] as num?)?.toInt(),
+        reasons: ((json['reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      );
+}
+
+/// A search-by-photo result: the post and how alike its photo looks (0..1).
+class PhotoMatch {
+  final Post post;
+  final double similarity;
+
+  PhotoMatch(this.post, this.similarity);
+
+  factory PhotoMatch.fromJson(Map<String, dynamic> json) =>
+      PhotoMatch(Post.fromJson(json), (json['similarity'] as num?)?.toDouble() ?? 0);
+}
+
+/// The numbers on the Messages tab and the notifications bell.
+class UnreadCounts {
+  final int messages;
+  final int notifications;
+  const UnreadCounts(this.messages, this.notifications);
+}

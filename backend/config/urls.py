@@ -6,7 +6,9 @@ from rest_framework.routers import DefaultRouter
 
 from accounts.views import LoginView, LogoutView, MeView, RegisterView, ResendCodeView, VerifyEmailView
 from chat.views import ConversationViewSet, follow_up, start_conversation, unread
-from lostfound.views import ClaimViewSet, MyClaimsViewSet, MyPostsViewSet, PostViewSet, health, meta
+from lostfound.views import (
+    ClaimViewSet, MyClaimsViewSet, MyPostsViewSet, NotificationViewSet, PostViewSet, health, meta,
+)
 from web.views import index
 
 router = DefaultRouter()
@@ -14,6 +16,7 @@ router.register("posts", PostViewSet, basename="post")
 router.register("claims", ClaimViewSet, basename="claim")
 router.register("me/posts", MyPostsViewSet, basename="my-post")
 router.register("me/claims", MyClaimsViewSet, basename="my-claim")
+router.register("me/notifications", NotificationViewSet, basename="notification")
 router.register("conversations", ConversationViewSet, basename="conversation")
 
 admin.site.site_header = "Findit — moderation"

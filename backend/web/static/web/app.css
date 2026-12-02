@@ -324,3 +324,15 @@ input[type=range] { width: 100%; accent-color: var(--primary); }
 .bubble-time { align-self: flex-end; font-size: 11px; line-height: 14px; opacity: .7; margin-top: 2px; }
 .composer textarea { flex: 1; min-height: 44px; max-height: 120px; resize: none; border: 1px solid var(--outline); border-radius: 4px; background: transparent; color: var(--on-surface); padding: 10px 12px; font: inherit; font-size: 16px; line-height: 22px; }
 .composer textarea:focus { outline: none; border: 2px solid var(--primary); padding: 9px 11px; }
+
+/* search by photo button inside the search box */
+.search .search-photo { position: absolute; right: 0; top: -4px; }
+.search input { padding-right: 48px; }
+/* the bell's number */
+.bell-badge { left: 26px; top: 4px; }
+/* possible-match notifications */
+.match-tile.unread { background: color-mix(in srgb, var(--primary) 8%, var(--surface, transparent)); }
+.unread-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); display: inline-block; }
+.search .search-photo .icon { position: static; }
+.btn.btn-text { background: none; color: var(--primary); }
+.match-tile .post-title { -webkit-line-clamp: 3; line-clamp: 3; }

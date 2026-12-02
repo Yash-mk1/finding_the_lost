@@ -7,11 +7,19 @@ import '../api.dart';
 import '../models.dart';
 import '../session.dart';
 import '../widgets.dart';
+import 'notifications_screen.dart';
+import 'photo_search_screen.dart';
 import 'post_detail_screen.dart';
 
 /// The Reddit-style feed: posts near you, newest or most upvoted first.
 class FeedScreen extends StatefulWidget {
-  const FeedScreen({super.key});
+  /// Unread "possible match" notifications, shown on the bell.
+  final int notificationCount;
+
+  /// Called after the notifications page closes, so the bell can update.
+  final VoidCallback? onNotificationsClosed;
+
+  const FeedScreen({super.key, this.notificationCount = 0, this.onNotificationsClosed});
 
   @override
   State<FeedScreen> createState() => FeedScreenState();
@@ -226,6 +234,18 @@ class FeedScreenState extends State<FeedScreen> {
         title: const Text('Findit'),
         actions: [
           IconButton(
+            tooltip: 'Possible matches',
+            icon: Badge(
+              isLabelVisible: widget.notificationCount > 0,
+              label: Text('${widget.notificationCount}'),
+              child: const Icon(Icons.notifications_outlined),
+            ),
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsScreen()));
+              widget.onNotificationsClosed?.call();
+            },
+          ),
+          IconButton(
             tooltip: 'Update my location',
             icon: const Icon(Icons.my_location),
             onPressed: () async {
@@ -247,6 +267,11 @@ class FeedScreenState extends State<FeedScreen> {
                 decoration: InputDecoration(
                   hintText: 'Search: wallet, keys, Gate 2...',
                   prefixIcon: const Icon(Icons.search),
+                  suffixIcon: IconButton(
+                    tooltip: 'Search with a photo',
+                    icon: const Icon(Icons.image_search),
+                    onPressed: () => startPhotoSearch(context, lat: _lat, lng: _lng),
+                  ),
                   isDense: true,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
                 ),

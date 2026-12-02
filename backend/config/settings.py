@@ -232,6 +232,7 @@ REST_FRAMEWORK = {
         "post_create": env("THROTTLE_POST_CREATE", "20/hour"),
         "claim": env("THROTTLE_CLAIM", "10/hour"),
         "message": env("THROTTLE_MESSAGE", "30/min"),
+        "image_search": env("THROTTLE_IMAGE_SEARCH", "30/hour"),
     },
 }
 
@@ -281,6 +282,15 @@ FTL = {
     "MAX_IMAGES_PER_POST": 5,
     "MAX_IMAGE_MB": 10,
     "IMAGE_MAX_SIDE_PX": 1600,
+    # Lost <-> found matching. A new post is compared with open posts of the
+    # other kind within this distance (the two places people pinned), and the
+    # owner of the lost item is told about likely matches.
+    "MATCH_RADIUS_M": int(env("FTL_MATCH_RADIUS_M", "1500")),
+    # 0..1; how sure a match must be before anyone is told.
+    "MATCH_MIN_SCORE": float(env("FTL_MATCH_MIN_SCORE", "0.5")),
+    # Also email the owner of the lost item (at most this many a day).
+    "MATCH_EMAILS": env_bool("FTL_MATCH_EMAILS", True),
+    "MATCH_EMAILS_PER_DAY": int(env("FTL_MATCH_EMAILS_PER_DAY", "5")),
 }
 
 # Log to the console (Render shows it under Logs).

@@ -11,6 +11,7 @@ import 'create_post_screen.dart';
 import 'feed_screen.dart';
 import 'map_screen.dart';
 import 'messages_screen.dart';
+import 'notifications_screen.dart';
 
 /// Bottom navigation: Feed, Map, Messages, My activity, plus the Post button.
 class HomeShell extends StatefulWidget {
@@ -26,6 +27,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   int _tab = 0;
   int _unread = 0;
+  int _notifications = 0;
   Timer? _unreadTimer;
   final _feedKey = GlobalKey<FeedScreenState>();
   final _messagesKey = GlobalKey<MessagesScreenState>();
@@ -54,14 +56,32 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
   }
 
-  /// The number on the Messages tab. Errors are ignored: it's only a hint.
+  /// The numbers on the Messages tab and the bell. Errors are ignored: they're only hints.
   Future<void> _refreshUnread() async {
     try {
-      final count = await context.read<Session>().api.unreadCount();
-      if (mounted && count != _unread) setState(() => _unread = count);
+      final counts = await context.read<Session>().api.unreadCounts();
+      if (!mounted) return;
+      if (counts.messages != _unread || counts.notifications != _notifications) {
+        final newMatches = counts.notifications > _notifications;
+        setState(() {
+          _unread = counts.messages;
+          _notifications = counts.notifications;
+        });
+        if (newMatches) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: const Text('Something posted nearby looks like your item. Have a look.'),
+            action: SnackBarAction(label: 'View', onPressed: _openNotifications),
+          ));
+        }
+      }
     } on ApiException {
       // offline or signed out; try again next time
     }
+  }
+
+  Future<void> _openNotifications() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsScreen()));
+    _refreshUnread();
   }
 
   Future<void> _newPost() async {
@@ -93,13 +113,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (created == true) {
       _feedKey.currentState?.refresh();
       _activityKey.currentState?.refresh();
+      // A new post is matched straight away; show the bell if it found something.
+      _refreshUnread();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final pages = [
-      FeedScreen(key: _feedKey),
+      FeedScreen(key: _feedKey, notificationCount: _notifications, onNotificationsClosed: _refreshUnread),
       const MapScreen(),
       MessagesScreen(key: _messagesKey, onChanged: _refreshUnread),
       ActivityScreen(key: _activityKey),

@@ -24,8 +24,13 @@ class MessageThrottle(DatabaseScopedRateThrottle):
         return super().allow_request(request, view)
 
 
+def _data(request):
+    """The request body as a dict; a JSON list, string or number counts as empty."""
+    return request.data if hasattr(request.data, "get") else {}
+
+
 def _clean_body(data):
-    body = str((data or {}).get("body") or "").strip()
+    body = str((data if hasattr(data, "get") else {}).get("body") or "").strip()
     if not body:
         raise ValidationError({"body": "Write a message first."})
     if len(body) > MAX_BODY:
@@ -71,7 +76,7 @@ def start_conversation(request, pk):
     post = _visible_post(request.user, pk)
     if post.author_id == request.user.pk:
         try:
-            other_id = int((request.data or {}).get("user_id"))
+            other_id = int(_data(request).get("user_id"))
         except (TypeError, ValueError):
             raise ValidationError({"user_id": "Choose who to message."})
         if other_id == request.user.pk or not _has_engaged(post, other_id):
@@ -79,10 +84,11 @@ def start_conversation(request, pk):
         convo = _open_conversation(post, request.user, get_user_model().objects.get(pk=other_id))
     else:
         convo = _open_conversation(post, post.author, request.user)
-    if convo.blocked_by_id and request.data.get("body"):
+    data = _data(request)
+    if convo.blocked_by_id and data.get("body"):
         raise PermissionDenied("This chat is blocked.")
-    if request.data.get("body"):
-        _send(convo, request.user, _clean_body(request.data))
+    if data.get("body"):
+        _send(convo, request.user, _clean_body(data))
     convo.refresh_from_db()
     return Response(ConversationSerializer(convo, context={"request": request}).data, status=status.HTTP_200_OK)
 
@@ -97,7 +103,7 @@ def follow_up(request, pk):
     stay private, so claimants can't copy each other.
     """
     post = get_object_or_404(Post, pk=pk, author=request.user)
-    question = str((request.data or {}).get("question") or "").strip()
+    question = str(_data(request).get("question") or "").strip()
     if len(question) < 5:
         raise ValidationError({"question": "Write the question you want to ask."})
     if len(question) > 500:
@@ -119,11 +125,15 @@ def follow_up(request, pk):
 @api_view(["GET"])
 @permission_classes([permissions.IsAuthenticated])
 def unread(request):
-    """GET /api/me/unread/ -> {"unread": n} for the Messages badge."""
+    """GET /api/me/unread/ -> {"unread": n, "notifications": m} for the badges."""
+    from lostfound.models import Notification
+
     count = (Message.objects.filter(read_at__isnull=True, conversation__blocked_by__isnull=True)
              .filter(Q(conversation__author=request.user) | Q(conversation__other=request.user))
              .exclude(sender=request.user).count())
-    return Response({"unread": count})
+    notes = (Notification.objects.filter(recipient=request.user, read_at__isnull=True)
+             .exclude(post__status=Post.Status.HIDDEN).count())
+    return Response({"unread": count, "notifications": notes})
 
 
 class ConversationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -198,6 +208,6 @@ class ConversationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, view
     @action(detail=True, methods=["post"])
     def report(self, request, pk=None):
         convo = self.get_object()
-        reason = str((request.data or {}).get("reason") or "")[:300]
+        reason = str(_data(request).get("reason") or "")[:300]
         ChatReport.objects.get_or_create(conversation=convo, reporter=request.user, defaults={"reason": reason})
         return Response({"detail": "Thanks. A moderator will look at this chat."})

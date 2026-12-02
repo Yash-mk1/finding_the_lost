@@ -166,7 +166,17 @@ class ApiClient {
         data = null; // e.g. an HTML error page from a proxy
       }
     }
-    if (statusCode >= 200 && statusCode < 300) return data;
+    if (statusCode >= 200 && statusCode < 300) {
+      // A web page instead of data: usually public Wi-Fi asking you to sign
+      // in first, or the server still waking up. Without this the screen
+      // would try to read the page as data and get stuck.
+      if (data == null && bytes.isNotEmpty) {
+        throw ApiException(
+            "The server sent back a web page instead of data. If you're on public Wi-Fi, open a browser and sign in to it, then try again.",
+            statusCode: statusCode);
+      }
+      return data;
+    }
 
     if (signedOut) onUnauthorized?.call();
     var message = 'Something went wrong (error $statusCode).';
@@ -354,8 +364,13 @@ class ApiClient {
       field('blur_regions',
           jsonEncode(draft.blurRegions.map((regions) => regions.map((r) => r.toJson()).toList()).toList()));
     }
-    for (final image in draft.images) {
-      request.files.add(await http.MultipartFile.fromPath('images', image.path));
+    try {
+      for (final image in draft.images) {
+        request.files.add(await http.MultipartFile.fromPath('images', image.path));
+      }
+    } on FileSystemException {
+      // e.g. the phone cleared its photo cache while the form was open
+      throw ApiException("Couldn't read one of the photos. Remove it and add it again.");
     }
 
     final data = await _send(() async {
@@ -489,7 +504,62 @@ class ApiClient {
           as String? ??
       'Reported.';
 
-  Future<int> unreadCount() async => ((await _get('/api/me/unread/')) as Map<String, dynamic>)['unread'] as int? ?? 0;
+  Future<int> unreadCount() async => (await unreadCounts()).messages;
+
+  /// Unread messages and unread match notifications, in one call.
+  Future<UnreadCounts> unreadCounts() async {
+    final data = (await _get('/api/me/unread/')) as Map<String, dynamic>;
+    return UnreadCounts((data['unread'] as num?)?.toInt() ?? 0, (data['notifications'] as num?)?.toInt() ?? 0);
+  }
+
+  // ------------------------------------------------------- notifications ---
+
+  Future<PagedResult<MatchNotification>> notifications({int page = 1}) async =>
+      _page(await _get('/api/me/notifications/', {'page': page}), MatchNotification.fromJson);
+
+  /// Marks these notifications read, or all of them if [ids] is null.
+  Future<void> markNotificationsRead([List<int>? ids]) =>
+      _post('/api/me/notifications/read/', {if (ids != null) 'ids': ids});
+
+  /// Open posts of the other kind, pinned nearby, that look like this post.
+  /// Only for the post's author.
+  Future<List<PostMatch>> matchesFor(int postId) async {
+    final data = (await _get('/api/posts/$postId/matches/')) as Map<String, dynamic>;
+    return ((data['results'] as List?) ?? const [])
+        .map((e) => PostMatch.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Open posts whose photos look like [photo], most alike first. The photo
+  /// is only used for the search; the server doesn't keep it.
+  Future<List<PhotoMatch>> searchByPhoto(File photo,
+      {double? lat, double? lng, double radiusKm = 10, String? type}) async {
+    final Uri target;
+    try {
+      target = _uri('/api/posts/image-search/');
+    } on FormatException {
+      throw ApiException('The server address "$baseUrl" doesn\'t look right.');
+    }
+    final request = http.MultipartRequest('POST', target)..headers.addAll(_headers);
+    if (lat != null && lng != null) {
+      request.fields['lat'] = lat.toStringAsFixed(6);
+      request.fields['lng'] = lng.toStringAsFixed(6);
+      request.fields['radius_km'] = radiusKm.toString();
+    }
+    if (type != null) request.fields['type'] = type;
+    try {
+      request.files.add(await http.MultipartFile.fromPath('image', photo.path));
+    } on FileSystemException {
+      throw ApiException("Couldn't read that photo. Try taking it again.");
+    }
+    final data = await _send(() async {
+      final streamed = await request.send();
+      return http.Response.fromStream(streamed);
+    }, timeout: _uploadTimeout) as Map<String, dynamic>;
+    return ((data['results'] as List?) ?? const [])
+        .map((e) => PhotoMatch.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
 
   /// The finder asks every waiting claimant one more question, privately.
   Future<String> askFollowUp(int postId, String question) async =>

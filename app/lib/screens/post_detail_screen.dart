@@ -193,6 +193,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
               _header(post),
               if (post.isFound && post.handover.isNotEmpty) _guidance(post),
               _claimSection(post),
+              if (post.isOwner && post.isOpen) _PossibleMatches(key: ValueKey('matches-${post.id}'), post: post),
               _messageButton(post),
               _location(post),
               if (post.description.isNotEmpty)
@@ -623,6 +624,82 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           ]),
         ),
       ),
+    );
+  }
+}
+
+
+/// On your own open post: posts of the other kind, pinned nearby, that look
+/// like it. Saves scrolling the whole feed hoping to spot your item.
+class _PossibleMatches extends StatefulWidget {
+  final Post post;
+  const _PossibleMatches({super.key, required this.post});
+
+  @override
+  State<_PossibleMatches> createState() => _PossibleMatchesState();
+}
+
+class _PossibleMatchesState extends State<_PossibleMatches> {
+  List<PostMatch>? _matches;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final matches = await context.read<Session>().api.matchesFor(widget.post.id);
+      if (mounted) setState(() => _matches = matches);
+    } on ApiException {
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final matches = _matches;
+    if (_failed) return const SizedBox.shrink();
+    final heading = widget.post.isFound ? 'Lost posts nearby that look like this' : 'Found items nearby that look like yours';
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(children: [
+            Icon(Icons.compare_arrows, size: 20, color: theme.colorScheme.primary),
+            const SizedBox(width: 6),
+            Expanded(child: Text(heading, style: theme.textTheme.titleSmall)),
+          ]),
+        ),
+        if (matches == null)
+          const Padding(padding: EdgeInsets.all(12), child: Center(child: CircularProgressIndicator()))
+        else if (matches.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+            child: Text(
+              widget.post.isFound
+                  ? 'None yet. If someone nearby posts that they lost this, they will be told about your post.'
+                  : "None yet. We'll notify you (and email you) as soon as something is posted near where you lost it.",
+              style: theme.textTheme.bodySmall,
+            ),
+          )
+        else
+          for (final match in matches)
+            PostCard(
+              post: match.post,
+              trailing: Tooltip(
+                message: match.reasons.join('\n'),
+                child: Text('${(match.score * 100).round()}% match',
+                    style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.primary)),
+              ),
+              onTap: () => Navigator.of(context)
+                  .push(MaterialPageRoute(builder: (_) => PostDetailScreen(postId: match.post.id))),
+            ),
+      ]),
     );
   }
 }

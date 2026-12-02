@@ -26,6 +26,8 @@ finding-the-lost/
 | Follow-up question: the finder asks every waiting claimant one more question, privately, to tell apart people who gave the same answer | `claims_review_screen.dart`, `/api/posts/{id}/follow-up/` |
 | Report posts; 3 reports hide a post for review; Django admin for moderators | `/api/posts/{id}/report/`, `/admin/` |
 | Posts leave the feed after 30 days unless renewed; "mark returned" | `/renew/`, `/resolve/` |
+| Possible-match notifications: a new lost or found post is compared with open posts of the other kind pinned within 1.5 km (same category, found after it was lost, shared words or look-alike photos). The owner of the lost item gets a notification (bell on the feed) and an email; the finder is told too. Each post's own page lists its possible matches | `backend/lostfound/matching.py`, `notifications_screen.dart`, `/api/me/notifications/`, `/api/posts/{id}/matches/` |
+| Search by photo: pick or take a photo and see open posts whose photos look alike (colour and look, background ignored), nearest first | `photo_search_screen.dart`, `POST /api/posts/image-search/` |
 
 ### Privacy and safety built in
 
@@ -223,7 +225,11 @@ flutter build apk --release --dart-define=API_BASE=http://<your-server>:8000
 | GET/POST | `/api/conversations/{id}/messages/` | `?after=<id>` for new ones (marks them read); POST `{body}` |
 | POST | `/api/conversations/{id}/block/`, `/unblock/`, `/report/` | |
 | POST | `/api/posts/{id}/follow-up/` | `{question}` to every waiting claimant |
-| GET | `/api/me/unread/` | `{unread}` for the Messages badge |
+| GET | `/api/me/unread/` | `{unread, notifications}` for the Messages badge and the bell |
+| GET | `/api/me/notifications/` | possible matches, newest first |
+| POST | `/api/me/notifications/read/` | `{ids: [...]}`, or `{}` for all |
+| GET | `/api/posts/{id}/matches/` | author only: open posts of the other kind nearby that look like this one |
+| POST | `/api/posts/image-search/` | multipart `image`, optional `lat`, `lng`, `radius_km`, `type`; the photo isn't stored |
 
 Send `Authorization: Token <token>` on authenticated calls.
 

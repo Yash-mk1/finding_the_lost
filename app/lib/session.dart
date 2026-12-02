@@ -14,7 +14,7 @@ import 'models.dart';
 /// logo on the login screen 7 times).
 const String kDefaultApiBase = String.fromEnvironment(
   'API_BASE',
-  defaultValue: 'https://sunset-offer-ghz-description.trycloudflare.com',
+  defaultValue: 'https://finding-the-lost.onrender.com',
 );
 
 /// App-wide state: who is signed in, the API client and the server's choices.

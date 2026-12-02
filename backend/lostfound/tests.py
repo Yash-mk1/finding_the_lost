@@ -735,3 +735,214 @@ class HostingTests(ApiTestCase):
         # The account is kept and the app is told to offer "Send a new code".
         self.assertEqual(res.status_code, 201, res.content)
         self.assertTrue(res.json().get("email_failed"), res.content)
+
+
+def solid_photo(colour, background="#9a9a9a", name="item.jpg"):
+    """A photo of a plain coloured 'item' in the middle of a plain background."""
+    img = Image.new("RGB", (800, 600), background)
+    img.paste(Image.new("RGB", (320, 300), colour), (240, 150))
+    buffer = io.BytesIO()
+    img.save(buffer, format="JPEG")
+    return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/jpeg")
+
+
+def offset(lat, lng, north_m=0.0, east_m=0.0):
+    return lat + north_m / 111_320, lng + east_m / (111_320 * math.cos(math.radians(lat)))
+
+
+class MatchingTests(ApiTestCase):
+    def create_lost(self, who=None, title="Black leather wallet", lat=BANGALORE[0], lng=BANGALORE[1], **extra):
+        self.as_user(who or self.owner)
+        data = {"post_type": "lost", "title": title, "category": "wallet",
+                "description": "Has my college ID inside", "latitude": lat, "longitude": lng}
+        data.update(extra)
+        response = self.client.post("/api/posts/", data, format="multipart")
+        self.assertEqual(response.status_code, 201, response.data)
+        return response.data
+
+    def found_wallet(self, title="Black wallet with college ID", north_m=300, **extra):
+        lat, lng = offset(*BANGALORE, north_m=north_m)
+        extra.setdefault("category", "wallet")
+        return self.create_found(handover=Handover.DESK, lat=lat, lng=lng, title=title, **extra)
+
+    def notifications(self, who):
+        self.as_user(who)
+        response = self.client.get("/api/me/notifications/")
+        self.assertEqual(response.status_code, 200)
+        return response.data["results"]
+
+    def test_found_near_a_lost_item_notifies_both_people(self):
+        lost = self.create_lost()
+        found = self.found_wallet()
+        notes = self.notifications(self.owner)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["post"]["id"], found["id"])
+        self.assertEqual(notes[0]["about_post_id"], lost["id"])
+        self.assertIn("looks similar to your lost item", notes[0]["title"])
+        self.assertEqual(notes[0]["distance_m"], 300)
+        self.assertFalse(notes[0]["read"])
+        finder_notes = self.notifications(self.finder)
+        self.assertEqual([n["post"]["id"] for n in finder_notes], [lost["id"]])
+
+    def test_lost_posted_after_the_found_item_is_matched_too(self):
+        found = self.found_wallet()
+        self.create_lost()
+        self.assertEqual([n["post"]["id"] for n in self.notifications(self.owner)], [found["id"]])
+
+    def test_far_away_found_item_is_not_suggested(self):
+        self.create_lost()
+        self.found_wallet(north_m=5000)  # same wallet, 5 km away
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_different_category_is_not_suggested(self):
+        self.create_lost()
+        self.found_wallet(title="Black phone", category="electronics")
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_nothing_in_common_but_the_category_is_not_suggested(self):
+        self.create_lost(title="Brown purse", description="")
+        self.found_wallet(title="Card holder", description="")
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_found_before_it_was_lost_is_not_suggested(self):
+        week_ago = (timezone.now() - timezone.timedelta(days=7)).isoformat()
+        self.found_wallet(occurred_at=week_ago)
+        self.create_lost()
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_different_colours_are_not_suggested(self):
+        self.create_lost(title="Black wallet", description="")
+        self.found_wallet(title="Brown wallet", description="")
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_synonyms_count_as_the_same_word(self):
+        self.create_lost(title="Lost my purse", description="")
+        self.found_wallet(title="Wallet near the canteen", description="")
+        self.assertEqual(len(self.notifications(self.owner)), 1)
+
+    def test_lookalike_photos_match_without_shared_words(self):
+        self.create_lost(title="My bag", description="", category="bag", images=[solid_photo("#c81e1e")])
+        self.found_wallet(title="Something left on a bench", description="", category="bag",
+                          images=[solid_photo("#b4232a", background="#8c643c")])
+        notes = self.notifications(self.owner)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("The photos look alike", notes[0]["reasons"])
+
+    def test_different_photos_and_no_words_do_not_match(self):
+        self.create_lost(title="My bag", description="", category="bag", images=[solid_photo("#c81e1e")])
+        self.found_wallet(title="Something left on a bench", description="", category="bag",
+                          images=[solid_photo("#1e3cc8")])
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_kept_item_is_matched_on_its_approximate_spot_only(self):
+        lost = self.create_lost()
+        lat, lng = offset(*BANGALORE, north_m=100)
+        found = self.create_found(lat=lat, lng=lng, title="Black wallet", category="wallet")
+        note = self.notifications(self.owner)[0]
+        self.assertEqual(note["post"]["id"], found["id"])
+        self.assertTrue(note["post"]["location_is_approximate"])
+        post = Post.objects.get(pk=found["id"])
+        self.assertNotEqual((note["post"]["latitude"], note["post"]["longitude"]),
+                            (round(post.location.y, 6), round(post.location.x, 6)))
+        self.assertEqual(note["about_post_id"], lost["id"])
+
+    def test_each_pair_is_notified_once(self):
+        lost = self.create_lost()
+        self.found_wallet()
+        self.as_user(self.owner)
+        self.client.patch(f"/api/posts/{lost['id']}/", {"description": "Black leather, college ID"}, format="json")
+        self.assertEqual(len(self.notifications(self.owner)), 1)
+
+    def test_unread_count_and_mark_read(self):
+        self.create_lost()
+        self.found_wallet()
+        self.as_user(self.owner)
+        self.assertEqual(self.client.get("/api/me/unread/").data["notifications"], 1)
+        note = self.notifications(self.owner)[0]
+        response = self.client.post("/api/me/notifications/read/", {"ids": [note["id"]]}, format="json")
+        self.assertEqual(response.data["marked"], 1)
+        self.assertEqual(self.client.get("/api/me/unread/").data["notifications"], 0)
+        self.assertTrue(self.notifications(self.owner)[0]["read"])
+        # Someone else's id does nothing.
+        self.as_user(self.stranger)
+        self.assertEqual(self.client.post("/api/me/notifications/read/", {"ids": [note["id"]]}, format="json").data["marked"], 0)
+
+    def test_hidden_posts_drop_out_of_notifications(self):
+        self.create_lost()
+        found = self.found_wallet()
+        Post.objects.filter(pk=found["id"]).update(status=Post.Status.HIDDEN)
+        self.assertEqual(self.notifications(self.owner), [])
+        self.assertEqual(self.client.get("/api/me/unread/").data["notifications"], 0)
+
+    def test_possible_matches_list_is_for_the_author_only(self):
+        lost = self.create_lost()
+        found = self.found_wallet()
+        self.as_user(self.owner)
+        response = self.client.get(f"/api/posts/{lost['id']}/matches/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([r["post"]["id"] for r in response.data["results"]], [found["id"]])
+        self.assertGreaterEqual(response.data["results"][0]["score"], 0.5)
+        self.as_user(self.stranger)
+        self.assertEqual(self.client.get(f"/api/posts/{lost['id']}/matches/").status_code, 403)
+
+    def test_returned_items_are_not_suggested(self):
+        found = self.found_wallet()
+        self.as_user(self.finder)
+        self.client.post(f"/api/posts/{found['id']}/resolve/")
+        self.create_lost()
+        self.assertEqual(self.notifications(self.owner), [])
+
+    def test_match_email_goes_to_the_owner_of_the_lost_item(self):
+        from .matching import send_match_emails
+        from .models import Notification
+
+        self.create_lost()
+        mail.outbox.clear()
+        with self.captureOnCommitCallbacks(execute=False):
+            self.found_wallet()
+        ids = list(Notification.objects.values_list("pk", flat=True))
+        send_match_emails(ids)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["owner@example.com"])
+        self.assertIn("looks like your lost item", mail.outbox[0].subject)
+        send_match_emails(ids)  # never twice
+        self.assertEqual(len(mail.outbox), 1)
+
+
+class ImageSearchTests(ApiTestCase):
+    def test_search_by_photo_finds_lookalike_items(self):
+        red = self.create_found(handover=Handover.DESK, title="Red bag", category="bag", images=[solid_photo("#c81e1e")])
+        blue = self.create_found(handover=Handover.DESK, title="Blue bag", category="bag", images=[solid_photo("#1e3cc8")])
+        self.as_user(self.owner)
+        response = self.client.post("/api/posts/image-search/", {
+            "image": solid_photo("#b4232a", background="#8c643c"),
+            "lat": BANGALORE[0], "lng": BANGALORE[1], "radius_km": 5,
+        }, format="multipart")
+        self.assertEqual(response.status_code, 200, response.data)
+        ids = [r["id"] for r in response.data["results"]]
+        self.assertIn(red["id"], ids)
+        self.assertNotIn(blue["id"], ids)
+        self.assertGreaterEqual(response.data["results"][0]["similarity"], 0.5)
+
+    def test_search_respects_the_area(self):
+        self.create_found(handover=Handover.DESK, title="Red bag", category="bag", images=[solid_photo("#c81e1e")])
+        self.as_user(self.owner)
+        response = self.client.post("/api/posts/image-search/", {
+            "image": solid_photo("#c81e1e"), "lat": 28.6, "lng": 77.2, "radius_km": 5,  # Delhi
+        }, format="multipart")
+        self.assertEqual(response.data["results"], [])
+
+    def test_search_needs_a_readable_photo(self):
+        self.as_user(self.owner)
+        self.assertEqual(self.client.post("/api/posts/image-search/", {}, format="multipart").status_code, 400)
+        bad = SimpleUploadedFile("x.jpg", b"not a photo", content_type="image/jpeg")
+        self.assertEqual(self.client.post("/api/posts/image-search/", {"image": bad}, format="multipart").status_code, 400)
+
+    def test_backfill_fingerprints_old_photos(self):
+        from django.core.management import call_command
+        from .models import PostImage
+
+        self.create_found(handover=Handover.DESK)
+        PostImage.objects.update(fingerprint=None)
+        call_command("backfill_matches", stdout=io.StringIO())
+        self.assertFalse(PostImage.objects.filter(fingerprint__isnull=True).exists())

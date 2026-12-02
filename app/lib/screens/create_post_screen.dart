@@ -134,7 +134,9 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     final regions = await Navigator.of(context).push<List<BlurRegion>>(MaterialPageRoute(
       builder: (_) => BlurEditorScreen(image: _draft.images[index], initial: _draft.blurRegions[index]),
     ));
-    if (regions != null) setState(() => _draft.blurRegions[index] = regions);
+    if (regions != null && mounted && index < _draft.blurRegions.length) {
+      setState(() => _draft.blurRegions[index] = regions);
+    }
   }
 
   void _removePhoto(int index) {
@@ -156,7 +158,7 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     );
     if (date == null || !mounted) return;
     final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(_draft.occurredAt));
-    if (time == null) return;
+    if (time == null || !mounted) return;
     var picked = DateTime(date.year, date.month, date.day, time.hour, time.minute);
     if (picked.isAfter(now)) picked = now;
     setState(() => _draft.occurredAt = picked);

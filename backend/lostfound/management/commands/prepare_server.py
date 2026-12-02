@@ -4,6 +4,8 @@ Runs on every start, and is safe to repeat:
 
 - DJANGO_SUPERUSER_USERNAME / _EMAIL / _PASSWORD: creates that admin account
   for the moderation page, or updates its password if you change it.
+- Fingerprints photos that don't have one yet and notifies matches between
+  open lost and found posts (no emails for these).
 - SEED_DEMO=true: adds the demo users and posts once, around SEED_DEMO_LAT /
   SEED_DEMO_LNG. They share a known password, so turn it off for real users.
 """
@@ -26,6 +28,10 @@ class Command(BaseCommand):
         self._ensure_admin()
         if _flag("SEED_DEMO"):
             self._seed_demo()
+        try:
+            call_command("backfill_matches", stdout=self.stdout)
+        except Exception as exc:  # never stop the server from starting
+            self.stdout.write(f"Match backfill skipped: {exc}")
 
     def _report_email(self):
         """Say in the log how sign-up codes will be sent, to make email set-up easy to check."""

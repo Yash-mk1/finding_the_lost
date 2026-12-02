@@ -176,6 +176,9 @@ class PostImage(models.Model):
     width = models.PositiveIntegerField(default=0)
     height = models.PositiveIntegerField(default=0)
     position = models.PositiveSmallIntegerField(default=0)
+    # What the photo looks like, for matching and search by photo
+    # (see images.fingerprint). Null for photos not yet fingerprinted.
+    fingerprint = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -251,3 +254,37 @@ class Report(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["post", "reporter"], name="one_report_per_user")]
+
+
+class Notification(models.Model):
+    """
+    Something to tell a user in the app (and maybe by email). Today only one
+    kind: a post that looks like one of theirs ("A black wallet was found
+    300 m from where you lost yours").
+    """
+
+    class Kind(models.TextChoices):
+        MATCH = "match", "Possible match"
+
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
+    kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.MATCH)
+    # The other person's post that looks like one of the recipient's...
+    post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="+")
+    # ...and the recipient's own post it looks like.
+    about_post = models.ForeignKey(Post, on_delete=models.CASCADE, related_name="+")
+    score = models.FloatField(default=0)
+    distance_m = models.PositiveIntegerField(null=True, blank=True)
+    reasons = models.JSONField(default=list, blank=True)
+    emailed = models.BooleanField(default=False)
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["recipient", "read_at"])]
+        constraints = [
+            models.UniqueConstraint(fields=["recipient", "post", "about_post"], name="one_notification_per_match")
+        ]
+
+    def __str__(self):
+        return f"{self.recipient}: #{self.post_id} looks like #{self.about_post_id}"

@@ -1,7 +1,7 @@
 // Findit website. Same screens and rules as the Android app, talking to the
 // same API (/api/). Every piece of text from the server is put on the page
 // with textContent, never as HTML, so posts and comments can't inject code.
-import { ICONS } from "./icons.js?v=2";
+import { ICONS } from "./icons.js?v=3";
 
 // ===================================================================== basics
 const app = document.getElementById("app");
@@ -408,6 +408,11 @@ async function route() {
   else if (parts[0] === "post") screen = postScreen(Number(parts[1]));
   else if (parts[0] === "new") screen = createScreen(parts[1] === "lost" ? "lost" : "found");
   else if (parts[0] === "chat") screen = chatScreen(Number(parts[1]));
+  else if (parts[0] === "notifications") screen = notificationsScreen();
+  else if (parts[0] === "photo-search") {
+    if (!pendingSearchPhoto) { location.replace("#/"); return; }
+    screen = photoSearchScreen(pendingSearchPhoto);
+  }
   else { location.replace("#/"); return; }
   current = screen;
   fill(app, screen.el);
@@ -424,7 +429,7 @@ function showTab(name) {
     ["messages", "#/messages", "chat_bubble", "Messages"], ["activity", "#/activity", "person", "My activity"],
   ].map(([key, href, iconName, label]) => h("a", { href, class: key === name ? "active" : "", "aria-current": key === name ? "page" : null },
     h("span.pill", {}, icon(key === name ? `${iconName}_fill` : iconName),
-      key === "messages" ? h("span.nav-badge", { hidden: !unreadCount }, unreadCount > 99 ? "99+" : String(unreadCount)) : null),
+      key === "messages" ? h("span.nav-badge", { hidden: !unreadCount }, badgeText(unreadCount)) : null),
     label)));
   const fab = h("button.fab", { type: "button", onclick: newPostChoice }, icon("add_a_photo"), "Post");
   fill(app, tab.el, fab, nav);
@@ -440,17 +445,28 @@ window.addEventListener("scroll", () => {
   document.querySelectorAll(".appbar").forEach((bar) => bar.classList.toggle("scrolled", window.scrollY > 4));
 }, { passive: true });
 
-// The number on the Messages tab, refreshed every 30 s while the page is open.
+// The numbers on the Messages tab and the bell, refreshed every 30 s while the page is open.
 let unreadCount = 0;
+let notificationCount = null; // null until the first check, so the first check doesn't announce old matches as new
+let pendingSearchPhoto = null; // the photo chosen for search by photo
+const badgeText = (n) => (n > 99 ? "99+" : String(n || 0));
 async function refreshUnread() {
   if (!state.token || document.hidden) return;
-  try {
-    const data = await api("/api/me/unread/");
-    unreadCount = data?.unread || 0;
-  } catch { return; }
-  document.querySelectorAll(".nav-badge").forEach((b) => {
+  let data;
+  try { data = await api("/api/me/unread/"); } catch { return; }
+  unreadCount = data?.unread || 0;
+  const notes = data?.notifications || 0;
+  if (notificationCount !== null && notes > notificationCount) {
+    snack("Something posted nearby looks like your item. Tap the bell to see it.");
+  }
+  notificationCount = notes;
+  document.querySelectorAll(".nav-badge:not(.bell-badge)").forEach((b) => {
     b.hidden = !unreadCount;
-    b.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+    b.textContent = badgeText(unreadCount);
+  });
+  document.querySelectorAll(".bell-badge").forEach((b) => {
+    b.hidden = !notificationCount;
+    b.textContent = badgeText(notificationCount);
   });
 }
 setInterval(refreshUnread, 30000);
@@ -616,12 +632,24 @@ function feedScreen() {
   let debounce = null;
   search.addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(refresh, 450); });
   const typeSeg = seg([{ value: null, label: "All" }, { value: "found", label: "Found" }, { value: "lost", label: "Lost" }], null, (v) => { s.type = v; refresh(); });
+  const bell = h("button.icon-btn", { type: "button", "aria-label": "Possible matches", title: "Possible matches",
+    onclick: () => { location.hash = "#/notifications"; } },
+    icon("notifications"), h("span.nav-badge.bell-badge", { hidden: !notificationCount }, badgeText(notificationCount)));
+  const photoInput = h("input", { type: "file", accept: "image/*", hidden: true });
+  photoInput.addEventListener("change", () => {
+    const file = photoInput.files?.[0];
+    photoInput.value = "";
+    if (file) { pendingSearchPhoto = file; location.hash = "#/photo-search"; }
+  });
+  const photoBtn = h("button.icon-btn.search-photo", { type: "button", "aria-label": "Search with a photo", title: "Search with a photo",
+    onclick: () => photoInput.click() }, icon("image_search"));
   const bar = appbar("Findit", {
     actions: [
+      bell,
       actionBtn("my_location", "Update my location", async () => { await geo.quick(); refresh(); }),
       actionBtn("tune", "Filters", openFilters),
     ],
-    bottom: h("div", {}, h("div.search", {}, icon("search"), search), h("div", { style: { height: "8px" } }), typeSeg),
+    bottom: h("div", {}, h("div.search", {}, icon("search"), search, photoBtn, photoInput), h("div", { style: { height: "8px" } }), typeSeg),
   });
   const head = h("div");
   const list = h("div");
@@ -866,6 +894,7 @@ function postScreen(id) {
         h("div.label-l", { style: { marginTop: "8px" } }, "What to do"),
         h("div", { style: { marginTop: "2px" } }, post.guidance)) : null,
       claimSection(),
+      post.is_owner && post.status === "open" ? matchesSection() : null,
       !post.is_owner && post.status !== "hidden" ? h("div.section", {},
         h("button.btn.btn-outlined.btn-block", { type: "button", onclick: () => openChat(id) },
           icon("chat_bubble", 18), post.post_type === "found" ? "Message the finder" : `Message ${post.author.display_name}`)) : null,
@@ -890,6 +919,29 @@ function postScreen(id) {
     const nav = (dir) => h("button.icon-btn.on-dark.gallery-nav", { type: "button", class: dir < 0 ? "prev" : "next", "aria-label": dir < 0 ? "Previous photo" : "Next photo",
       onclick: () => strip.scrollBy({ left: dir * strip.clientWidth, behavior: "smooth" }) }, icon(dir < 0 ? "chevron_left" : "chevron_right"));
     return h("div.gallery-wrap", {}, strip, images.length > 1 ? [counter, nav(-1), nav(1)] : null);
+  }
+
+  // On your own open post: posts of the other kind pinned nearby that look like it.
+  function matchesSection() {
+    const found = post.post_type === "found";
+    const box = h("div.section", {},
+      h("div.row", {}, icon("compare_arrows", 20), h("span.title-s", {},
+        found ? "Lost posts nearby that look like this" : "Found items nearby that look like yours")),
+      h("div.list-end", {}, spinner(true)));
+    api(`/api/posts/${id}/matches/`).then((data) => {
+      const results = data?.results || [];
+      box.lastChild.remove();
+      if (!results.length) {
+        box.append(h("p.body-s", { style: { margin: "6px 0 0" } }, found
+          ? "None yet. If someone nearby posts that they lost this, they will be told about your post."
+          : "None yet. We'll notify you (and email you) as soon as something is posted near where you lost it."));
+        return;
+      }
+      box.append(...results.map((m) => postCard(m.post, {
+        trailing: h("span.label-m", { style: { color: "var(--primary)" }, title: m.reasons.join("\n") }, `${Math.round(m.score * 100)}% match`),
+      })));
+    }).catch(() => box.remove());
+    return box;
   }
 
   function claimSection() {
@@ -1112,6 +1164,121 @@ function claimsScreen(id) {
 }
 
 // ===================================================================== messages
+// ===================================================================== possible matches
+function notificationsScreen() {
+  const s = { items: [], page: 1, hasMore: true, loading: false, error: null };
+  const markAll = h("button.btn.btn-text", { type: "button", hidden: true, onclick: async () => {
+    try {
+      await api("/api/me/notifications/read/", { method: "POST", body: {} });
+      s.items.forEach((n) => { n.read = true; });
+      draw();
+      refreshUnread();
+    } catch (err) { snack(err.message, true); }
+  } }, "Mark all read");
+  const list = h("div");
+  const end = h("div.list-end");
+  const el = h("main", {}, appbar("Possible matches", { back: true, actions: [markAll] }), list, end);
+  const observer = new IntersectionObserver((entries) => { if (entries[0].isIntersecting) loadMore(); }, { rootMargin: "300px" });
+  observer.observe(end);
+
+  function tile(n) {
+    const a = h("a.card.post-card.match-tile", { href: `#/post/${n.post.id}`, class: n.read ? "" : "unread" },
+      netImage(n.post.thumbnail, categoryIcon(n.post.category), n.post.title),
+      h("div.body", {},
+        h("div.row", {}, typeBadge(n.post.post_type), statusBadge(n.post.status), h("span.spacer"),
+          n.read ? null : h("span.unread-dot", { "aria-label": "New" })),
+        h("div.post-title", {}, n.title),
+        h("div.body-s.muted", {}, `Your post: ${n.about_post_title}`),
+        ...n.reasons.slice(0, 4).map((r) => h("div.meta-line", {}, icon("check", 14), h("span", {}, r))),
+        h("div.body-s.muted", { style: { marginTop: "4px" } }, timeAgo(n.created_at))));
+    a.addEventListener("click", () => {
+      if (n.read) return;
+      n.read = true;
+      api("/api/me/notifications/read/", { method: "POST", body: { ids: [n.id] } }).then(refreshUnread).catch(() => {});
+    });
+    return a;
+  }
+  function draw() {
+    markAll.hidden = !s.items.some((n) => !n.read);
+    fill(list, s.items.map(tile));
+    if (s.error && !s.items.length) fill(end, message({ icon: "cloud_off", title: "Couldn't load notifications", body: s.error, actionLabel: "Try again", onAction: refresh }));
+    else if (s.loading) fill(end, spinner());
+    else if (!s.items.length) fill(end, message({ icon: "notifications", title: "No matches yet",
+      body: "When someone posts an item near where you lost yours that looks like it, it shows up here and we email you. You don't have to keep checking the feed." }));
+    else fill(end, "");
+  }
+  async function loadMore() {
+    if (s.loading || !s.hasMore) return;
+    s.loading = true;
+    draw();
+    try {
+      const data = await api("/api/me/notifications/", { query: { page: s.page } });
+      s.items.push(...data.results);
+      s.hasMore = !!data.next;
+      s.page += 1;
+    } catch (err) { s.error = err.message; s.hasMore = false; }
+    s.loading = false;
+    draw();
+  }
+  function refresh() { Object.assign(s, { items: [], page: 1, hasMore: true, error: null }); loadMore(); }
+  refresh();
+  return { el, cleanup: () => observer.disconnect() };
+}
+
+// ===================================================================== search by photo
+function photoSearchScreen(file) {
+  let type = null;
+  let nearOnly = geo.lat !== null;
+  let blob = null;
+  let gen = 0;
+  const preview = h("img", { alt: "Your search photo", style: { width: "64px", height: "64px", objectFit: "cover", borderRadius: "8px" } });
+  const results = h("div");
+  const nearBtn = h("button.chip", { type: "button", hidden: geo.lat === null, onclick: () => { nearOnly = !nearOnly; drawNear(); search(); } });
+  function drawNear() { fill(nearBtn, nearOnly ? icon("check", 14) : null, "Within 10 km"); }
+  drawNear();
+  const typeSeg = seg([{ value: null, label: "All" }, { value: "found", label: "Found" }, { value: "lost", label: "Lost" }], null, (v) => { type = v; search(); });
+  const el = h("main", {}, appbar("Search by photo", { back: true }),
+    h("div.section.row", {}, preview, h("span.body-s", {}, "Matches by colour and look, so check each result. The photo is not saved.")),
+    h("div.section", {}, typeSeg, h("div", { style: { height: "8px" } }), nearBtn),
+    results);
+
+  async function search() {
+    const mine = ++gen;
+    fill(results, h("div.list-end", {}, spinner()));
+    try {
+      if (!blob) {
+        const prepared = await preparePhoto(file);
+        blob = prepared.blob;
+        preview.src = prepared.url;
+      }
+      const form = new FormData();
+      form.append("image", blob, "search.jpg");
+      if (type) form.append("type", type);
+      if (nearOnly && geo.lat !== null) {
+        form.append("lat", geo.lat.toFixed(6));
+        form.append("lng", geo.lng.toFixed(6));
+        form.append("radius_km", "10");
+      }
+      const data = await api("/api/posts/image-search/", { method: "POST", form, timeout: 120000 });
+      if (mine !== gen) return;
+      const list = data?.results || [];
+      if (!list.length) {
+        fill(results, message({ icon: "image_search", title: "No look-alike photos",
+          body: nearOnly ? "Nothing nearby looks like this photo. Try turning off \u201cWithin 10 km\u201d, or search by words."
+            : "Nothing looks like this photo yet. Try searching by words, or post it so others can find it." }));
+        return;
+      }
+      fill(results, list.map((p) => postCard(p, {
+        trailing: h("span.label-m", { style: { color: "var(--primary)" } }, `${Math.round(p.similarity * 100)}% alike`) })));
+    } catch (err) {
+      if (mine !== gen) return;
+      fill(results, message({ icon: "error_outline", title: "Couldn't search", body: err.message, actionLabel: "Try again", onAction: search }));
+    }
+  }
+  search();
+  return { el };
+}
+
 function messagesScreen() {
   let chats = null;
   let error = null;

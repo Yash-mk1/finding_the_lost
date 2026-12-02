@@ -6,7 +6,7 @@ from django.contrib.gis.geos import Point
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import Category, Claim, Comment, Handover, Post, PostImage, Report
+from .models import Category, Claim, Comment, Handover, Notification, Post, PostImage, Report
 
 
 def haversine_m(a, b):
@@ -314,3 +314,29 @@ class MyPostSerializer(PostListSerializer):
 
     class Meta(PostListSerializer.Meta):
         fields = PostListSerializer.Meta.fields + ["pending_claims"]
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    """A possible match: `post` is the other person's post, `about_post_*` is yours."""
+
+    post = PostListSerializer(read_only=True)
+    about_post_id = serializers.IntegerField(read_only=True)
+    about_post_title = serializers.CharField(source="about_post.title", read_only=True)
+    about_post_type = serializers.CharField(source="about_post.post_type", read_only=True)
+    read = serializers.SerializerMethodField()
+    title = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notification
+        fields = [
+            "id", "kind", "title", "post", "about_post_id", "about_post_title", "about_post_type",
+            "score", "distance_m", "reasons", "read", "created_at",
+        ]
+
+    def get_read(self, note):
+        return note.read_at is not None
+
+    def get_title(self, note):
+        if note.about_post.post_type == Post.Type.LOST:
+            return f"\u201c{note.post.title}\u201d looks similar to your lost item. Have a look."
+        return f"Someone lost \u201c{note.post.title}\u201d nearby. It may be what you found."

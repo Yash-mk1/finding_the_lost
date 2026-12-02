@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.gis.admin import GISModelAdmin
 from django.utils.html import format_html
 
-from .models import Claim, Comment, Post, PostImage, Report
+from .models import Claim, Comment, Notification, Post, PostImage, Report
 
 
 class PostImageInline(admin.TabularInline):
@@ -62,3 +62,10 @@ class CommentAdmin(admin.ModelAdmin):
 class ReportAdmin(admin.ModelAdmin):
     list_display = ["post", "reporter", "reason", "created_at"]
     list_filter = ["reason"]
+
+
+@admin.register(Notification)
+class NotificationAdmin(admin.ModelAdmin):
+    list_display = ["recipient", "kind", "post", "about_post", "score", "distance_m", "emailed", "read_at", "created_at"]
+    list_filter = ["kind", "emailed"]
+    raw_id_fields = ["recipient", "post", "about_post"]
