@@ -1,7 +1,7 @@
 // Findit website. Same screens and rules as the Android app, talking to the
 // same API (/api/). Every piece of text from the server is put on the page
 // with textContent, never as HTML, so posts and comments can't inject code.
-import { ICONS } from "./icons.js?v=3";
+import { ICONS } from "./icons.js?v=4";
 
 // ===================================================================== basics
 const app = document.getElementById("app");
@@ -1268,8 +1268,11 @@ function photoSearchScreen(file) {
             : "Nothing looks like this photo yet. Try searching by words, or post it so others can find it." }));
         return;
       }
-      fill(results, list.map((p) => postCard(p, {
-        trailing: h("span.label-m", { style: { color: "var(--primary)" } }, `${Math.round(p.similarity * 100)}% alike`) })));
+      const cards = list.map((p) => postCard(p, {
+        trailing: h("span.label-m", { style: { color: "var(--primary)" } }, `${Math.round(p.similarity * 100)}% alike`) }));
+      const note = data.closest
+        ? h("p.body-s.section", {}, "No clear match. These are the closest photos; check them carefully.") : null;
+      fill(results, note, ...cards);
     } catch (err) {
       if (mine !== gen) return;
       fill(results, message({ icon: "error_outline", title: "Couldn't search", body: err.message, actionLabel: "Try again", onAction: search }));

@@ -64,6 +64,7 @@ class PhotoSearchScreen extends StatefulWidget {
 
 class _PhotoSearchScreenState extends State<PhotoSearchScreen> {
   List<PhotoMatch>? _results;
+  bool _closest = false;
   String? _error;
   String? _type; // null = found and lost
   bool _nearOnly = true;
@@ -82,14 +83,19 @@ class _PhotoSearchScreenState extends State<PhotoSearchScreen> {
       _error = null;
     });
     try {
-      final results = await context.read<Session>().api.searchByPhoto(
+      final found = await context.read<Session>().api.searchByPhoto(
             widget.photo,
             lat: _nearOnly ? widget.lat : null,
             lng: _nearOnly ? widget.lng : null,
             radiusKm: 10,
             type: _type,
           );
-      if (mounted) setState(() => _results = results);
+      if (mounted) {
+        setState(() {
+          _results = found.results;
+          _closest = found.closest;
+        });
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
@@ -161,11 +167,21 @@ class _PhotoSearchScreenState extends State<PhotoSearchScreen> {
             : 'Nothing looks like this photo yet. Try searching by words, or post it so others can find it.',
       );
     }
+    final note = _closest ? 1 : 0;
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 24),
-      itemCount: results.length,
+      itemCount: results.length + note,
       itemBuilder: (context, index) {
-        final match = results[index];
+        if (index < note) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              'No clear match. These are the closest photos; check them carefully.',
+              style: theme.textTheme.bodySmall,
+            ),
+          );
+        }
+        final match = results[index - note];
         return PostCard(
           post: match.post,
           trailing: Text('${(match.similarity * 100).round()}% alike',

@@ -32,7 +32,7 @@ from django.utils import timezone
 
 from web import locks
 
-from .images import similarity
+from .images import ALIKE_SIMILARITY, similarity
 from .models import Category, Notification, Post
 
 log = logging.getLogger("findit")
@@ -145,7 +145,7 @@ def evaluate(a, b):
     if lost_prints and found_prints:
         photo = max(similarity(x, y) for x in lost_prints for y in found_prints)
 
-    if words < 0.2 and (photo is None or photo < 0.6):
+    if words < 0.2 and (photo is None or photo < ALIKE_SIMILARITY):
         return None  # nothing specific in common
 
     closeness = 1 - distance / radius
@@ -161,7 +161,7 @@ def evaluate(a, b):
         reasons.append(f"Same kind of item ({lost.get_category_display().lower()})")
     if shared:
         reasons.append("Both mention " + ", ".join(sorted(shared)[:4]))
-    if photo is not None and photo >= 0.6:
+    if photo is not None and photo >= ALIKE_SIMILARITY:
         reasons.append("The photos look alike")
     rounded = int(round(distance / 50.0) * 50)
     reasons.append(

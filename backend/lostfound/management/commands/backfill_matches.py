@@ -1,14 +1,15 @@
 """
-Fingerprint photos uploaded before search-by-photo existed, then look for
-lost <-> found matches among the open posts. Safe to repeat: photos already
-fingerprinted are skipped and each match is only notified once. Runs on every
+Fingerprint photos uploaded before search-by-photo existed (or re-do
+fingerprints made by an older version), then look for
+lost <-> found matches among the open posts. Safe to repeat: photos with a current
+fingerprint are skipped and each match is only notified once. Runs on every
 server start (see prepare_server); no emails are sent for these old matches.
 """
 from django.core.management.base import BaseCommand
 from django.test.utils import override_settings
 from django.utils import timezone
 
-from lostfound.images import fingerprint_file
+from lostfound.images import fingerprint_file, is_current
 from lostfound.matching import safe_notify_matches
 from lostfound.models import Post, PostImage
 
@@ -18,7 +19,10 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         done = failed = 0
-        for image in PostImage.objects.filter(fingerprint__isnull=True).iterator():
+        # Photos with no fingerprint, or one made by an older version.
+        for image in PostImage.objects.only("pk", "image", "fingerprint").iterator():
+            if is_current(image.fingerprint):
+                continue
             result = fingerprint_file(image.image)
             if result is None:
                 failed += 1

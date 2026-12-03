@@ -746,6 +746,32 @@ def solid_photo(colour, background="#9a9a9a", name="item.jpg"):
     return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/jpeg")
 
 
+def scene_photo(item="#c81e1e", floor="#8c7a64", crop=None, brightness=1.0, tint=(1.0, 1.0, 1.0), name="scene.jpg"):
+    """A rough 'real' photo: a shaded item with a strap on a speckled floor,
+    optionally re-shot (cropped, darker or brighter, under tinted light)."""
+    from PIL import ImageDraw, ImageEnhance
+    import random as _random
+
+    rnd = _random.Random(7)
+    img = Image.new("RGB", (900, 700), floor)
+    draw = ImageDraw.Draw(img)
+    for _ in range(1500):  # floor texture
+        x, y = rnd.randrange(900), rnd.randrange(700)
+        shade = rnd.randrange(-25, 25)
+        base = Image.new("RGB", (1, 1), floor).getpixel((0, 0))
+        draw.point((x, y), fill=tuple(max(0, min(255, c + shade)) for c in base))
+    draw.rounded_rectangle((280, 180, 620, 560), radius=40, fill=item)
+    draw.rounded_rectangle((300, 200, 600, 300), radius=20, fill=tuple(max(0, c - 40) for c in Image.new("RGB", (1, 1), item).getpixel((0, 0))))
+    draw.arc((330, 60, 570, 300), 180, 360, fill="#222222", width=18)
+    if crop:
+        img = img.crop(crop)
+    img = ImageEnhance.Brightness(img).enhance(brightness)
+    img = Image.merge("RGB", [band.point(lambda v, k=k: min(255, int(v * k))) for band, k in zip(img.split(), tint)])
+    buffer = io.BytesIO()
+    img.save(buffer, format="JPEG", quality=80)
+    return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/jpeg")
+
+
 def offset(lat, lng, north_m=0.0, east_m=0.0):
     return lat + north_m / 111_320, lng + east_m / (111_320 * math.cos(math.radians(lat)))
 
@@ -825,17 +851,18 @@ class MatchingTests(MatchingHelpers):
         self.assertEqual(len(self.notifications(self.owner)), 1)
 
     def test_lookalike_photos_match_without_shared_words(self):
-        self.create_lost(title="My bag", description="", category="bag", images=[solid_photo("#c81e1e")])
+        # The owner's photo at home and the finder's on a light floor outside.
+        self.create_lost(title="My bag", description="", category="bag", images=[scene_photo()])
         self.found_wallet(title="Something left on a bench", description="", category="bag",
-                          images=[solid_photo("#b4232a", background="#8c643c")])
+                          images=[scene_photo(floor="#c8c8c8", crop=(60, 40, 860, 680))])
         notes = self.notifications(self.owner)
         self.assertEqual(len(notes), 1)
         self.assertIn("The photos look alike", notes[0]["reasons"])
 
     def test_different_photos_and_no_words_do_not_match(self):
-        self.create_lost(title="My bag", description="", category="bag", images=[solid_photo("#c81e1e")])
+        self.create_lost(title="My bag", description="", category="bag", images=[scene_photo()])
         self.found_wallet(title="Something left on a bench", description="", category="bag",
-                          images=[solid_photo("#1e3cc8")])
+                          images=[scene_photo(item="#1e3cc8", floor="#c8c8c8")])
         self.assertEqual(self.notifications(self.owner), [])
 
     def test_kept_item_is_matched_on_its_approximate_spot_only(self):
@@ -951,6 +978,36 @@ class ImageSearchTests(ApiTestCase):
         call_command("backfill_matches", stdout=io.StringIO())
         self.assertFalse(PostImage.objects.filter(fingerprint__isnull=True).exists())
 
+    def test_a_reshot_photo_still_finds_the_item(self):
+        """Same bag photographed again: closer, in shade, under yellow light."""
+        bag = self.create_found(handover=Handover.DESK, title="Red bag", category="bag", images=[scene_photo()])
+        other = self.create_found(handover=Handover.DESK, title="Green bottle", category="other",
+                                  images=[scene_photo(item="#1e9a3c", floor="#d8d8d8")])
+        self.as_user(self.owner)
+        for reshot in (scene_photo(crop=(120, 80, 820, 660)), scene_photo(brightness=0.65),
+                       scene_photo(tint=(1.12, 1.0, 0.85)), scene_photo(crop=(60, 40, 780, 640), brightness=0.8)):
+            response = self.client.post("/api/posts/image-search/", {"image": reshot}, format="multipart")
+            self.assertEqual(response.status_code, 200, response.data)
+            ids = [r["id"] for r in response.data["results"]]
+            self.assertEqual(ids[:1], [bag["id"]])
+            self.assertNotIn(other["id"], ids)
+
+    def test_your_own_posts_are_included(self):
+        mine = self.create_found(handover=Handover.DESK, title="Red bag", category="bag", images=[scene_photo()])
+        self.as_user(self.finder)  # the person who posted it
+        response = self.client.post("/api/posts/image-search/", {"image": scene_photo(brightness=0.8)}, format="multipart")
+        self.assertIn(mine["id"], [r["id"] for r in response.data["results"]])
+
+    def test_backfill_redoes_old_fingerprints(self):
+        from django.core.management import call_command
+        from .images import FINGERPRINT_VERSION
+        from .models import PostImage
+
+        self.create_found(handover=Handover.DESK)
+        PostImage.objects.update(fingerprint={"dhash": "0000000000000000", "hist": [1.0] + [0.0] * 15})
+        call_command("backfill_matches", stdout=io.StringIO())
+        self.assertTrue(all(p.fingerprint.get("v") == FINGERPRINT_VERSION for p in PostImage.objects.all()))
+
 
 class MatchingEdgeCaseTests(MatchingHelpers):
     """Edge cases found in the second review."""
@@ -1017,7 +1074,8 @@ class MatchingEdgeCaseTests(MatchingHelpers):
 
         for size in ((1, 1), (2, 3), (5000, 4)):
             print_ = fingerprint(Image.new("RGB", size, "red"))
-            self.assertEqual(len(print_["hist"]), 16)
+            self.assertEqual(len(print_["col"]), 15)
+            self.assertEqual(len(print_["item"]), 15)
             self.assertGreater(similarity(print_, print_), 0.9)
 
 

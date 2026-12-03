@@ -17,7 +17,7 @@ from rest_framework.response import Response
 
 from web.security import honeypot_response
 
-from .images import ImageError, clean_image, similarity
+from .images import SEARCH_CLOSEST_SIMILARITY, SEARCH_MIN_SIMILARITY, ImageError, clean_image, similarity
 from .matching import matches_for, safe_notify_matches
 from .models import HANDOVER_GUIDANCE, Category, Claim, Handover, Notification, Post, PostImage, Report, Vote
 from .serializers import (
@@ -282,7 +282,7 @@ class PostViewSet(viewsets.ModelViewSet):
             fingerprint__isnull=False,
             post__status=Post.Status.OPEN,
             post__expires_at__gt=timezone.now(),
-        ).exclude(post__author=request.user)
+        )  # your own posts too: you can check a photo finds them
         post_type = params.get("type")
         if post_type in Post.Type.values:
             queryset = queryset.filter(post__post_type=post_type)
@@ -309,16 +309,18 @@ class PostViewSet(viewsets.ModelViewSet):
             if origin is not None and point is not None:
                 metres[post_id] = haversine_m(origin, point)
         # Most alike first; equally alike: nearest first.
-        ranked = sorted(
-            ((s, pid) for pid, s in best.items() if s >= 0.5), key=lambda sp: (-sp[0], metres.get(sp[1], 0))
-        )[:30]
+        everything = sorted(((s, pid) for pid, s in best.items()), key=lambda sp: (-sp[0], metres.get(sp[1], 0)))
+        ranked = [sp for sp in everything if sp[0] >= SEARCH_MIN_SIMILARITY][:30]
+        closest = not ranked
+        if closest:  # nothing clearly alike: show the closest few rather than nothing
+            ranked = [sp for sp in everything if sp[0] >= SEARCH_CLOSEST_SIMILARITY][:5]
         posts = {p.pk: p for p in annotate_for_user(Post.objects.filter(pk__in=[pid for _, pid in ranked]), request.user)}
         context = self.get_serializer_context()
         results = [
             {**PostListSerializer(posts[pid], context=context).data, "similarity": score}
             for score, pid in ranked if pid in posts
         ]
-        return Response({"results": results})
+        return Response({"results": results, "closest": closest and bool(results)})
 
     @action(detail=True, methods=["post"], permission_classes=[permissions.IsAuthenticated])
     def vote(self, request, pk=None):

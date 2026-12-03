@@ -532,7 +532,9 @@ class ApiClient {
 
   /// Open posts whose photos look like [photo], most alike first. The photo
   /// is only used for the search; the server doesn't keep it.
-  Future<List<PhotoMatch>> searchByPhoto(File photo,
+  /// Posts whose photos look like [photo], most alike first. `closest` is
+  /// true when nothing clearly matched and these are only the nearest few.
+  Future<({List<PhotoMatch> results, bool closest})> searchByPhoto(File photo,
       {double? lat, double? lng, double radiusKm = 10, String? type}) async {
     final Uri target;
     try {
@@ -556,9 +558,10 @@ class ApiClient {
       final streamed = await request.send();
       return http.Response.fromStream(streamed);
     }, timeout: _uploadTimeout) as Map<String, dynamic>;
-    return ((data['results'] as List?) ?? const [])
+    final results = ((data['results'] as List?) ?? const [])
         .map((e) => PhotoMatch.fromJson(e as Map<String, dynamic>))
         .toList();
+    return (results: results, closest: data['closest'] == true);
   }
 
   /// The finder asks every waiting claimant one more question, privately.
